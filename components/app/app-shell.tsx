@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import {
-  BellIcon,
+  SettingsIcon,
   CalendarDaysIcon,
   HeadsetIcon,
   ImageIcon,
@@ -11,7 +11,6 @@ import {
   LogOutIcon,
   MenuIcon,
   MessageSquareIcon,
-  PhoneIncomingIcon,
   ReceiptIcon,
   TagIcon,
   UsersIcon,
@@ -19,7 +18,8 @@ import {
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { timeAgo } from "@/lib/format";
-import type { Notification, Role } from "@/lib/mock-data";
+import type { Role } from "@/lib/mock-data";
+import { NotificationBell, type BellData } from "@/components/app/notification-bell";
 import { Logo } from "@/components/brand/logo";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { Button } from "@/components/ui/button";
@@ -35,23 +35,25 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { UserAvatar } from "@/components/shared/ui-bits";
-import { CallProvider, useCall } from "@/components/call/call-provider";
+import { CallProvider } from "@/components/call/call-provider";
+import { StreamProvider, useStream } from "@/components/stream/stream-provider";
 import { RealtimeRoot } from "@/components/realtime/realtime-root";
 import { authClient } from "@/lib/auth/client";
 
-type NavItem = { href: string; label: string; icon: LucideIcon; badge?: number };
+/** `chat`: the badge shows live unread messages. */
+type NavItem = { href: string; label: string; icon: LucideIcon; chat?: boolean };
 
 const NAV: Record<Role, NavItem[]> = {
   customer: [
     { href: "/dashboard", label: "Overview", icon: LayoutDashboardIcon },
-    { href: "/dashboard/chat", label: "Messages", icon: MessageSquareIcon, badge: 1 },
-    { href: "/dashboard/quotes/q-1042", label: "My quote", icon: ReceiptIcon },
+    { href: "/dashboard/chat", label: "Messages", icon: MessageSquareIcon, chat: true },
+    { href: "/dashboard/quotes", label: "My quote", icon: ReceiptIcon },
     { href: "/dashboard/book", label: "Book a call", icon: CalendarDaysIcon },
     { href: "/dashboard/media", label: "Site media", icon: ImageIcon },
   ],
   rep: [
     { href: "/rep", label: "My customers", icon: UsersIcon },
-    { href: "/rep/chat", label: "Messages", icon: MessageSquareIcon, badge: 2 },
+    { href: "/rep/chat", label: "Messages", icon: MessageSquareIcon, chat: true },
     { href: "/rep/availability", label: "Availability", icon: CalendarDaysIcon },
   ],
   admin: [
@@ -65,41 +67,42 @@ const NAV: Record<Role, NavItem[]> = {
 const ROLE_LABEL: Record<Role, string> = { customer: "Customer", rep: "Solar advisor", admin: "Admin" };
 const ROOT: Record<Role, string> = { customer: "/dashboard", rep: "/rep", admin: "/admin" };
 
-export type ShellUser = { name: string; email: string; subtitle: string };
+export type ShellUser = { id: string; name: string; email: string; subtitle: string };
 
 export function AppShell({
   role,
   user,
-  notifications,
-  callPeer,
+  bell,
   children,
 }: {
   role: Role;
   user: ShellUser;
-  notifications: Notification[];
-  /** Who "Simulate incoming call" rings as. */
-  callPeer: string;
+  /** Live notification bell (omitted on pages without a signed-in user). */
+  bell?: BellData;
   children: React.ReactNode;
 }) {
   return (
     <RealtimeRoot>
-      <CallProvider selfName={user.name}>
-        <div className="min-h-dvh lg:grid lg:grid-cols-[260px_minmax(0,1fr)]">
-          <aside className="dark sticky top-0 hidden h-dvh border-r border-sidebar-border bg-sidebar text-sidebar-foreground lg:flex lg:flex-col">
-            <SidebarContents role={role} user={user} />
-          </aside>
-          <div className="flex min-w-0 flex-col">
-            <TopBar role={role} user={user} notifications={notifications} callPeer={callPeer} />
-            <main className="flex-1 p-4 sm:p-6 lg:p-8">{children}</main>
+      <StreamProvider user={{ id: user.id, name: user.name }}>
+        <CallProvider>
+          <div className="min-h-dvh lg:grid lg:grid-cols-[260px_minmax(0,1fr)]">
+            <aside className="dark sticky top-0 hidden h-dvh border-r border-sidebar-border bg-sidebar text-sidebar-foreground lg:flex lg:flex-col">
+              <SidebarContents role={role} user={user} />
+            </aside>
+            <div className="flex min-w-0 flex-col">
+              <TopBar role={role} user={user} bell={bell} />
+              <main className="flex-1 p-4 sm:p-6 lg:p-8">{children}</main>
+            </div>
           </div>
-        </div>
-      </CallProvider>
+        </CallProvider>
+      </StreamProvider>
     </RealtimeRoot>
   );
 }
 
 function SidebarContents({ role, user, onNavigate }: { role: Role; user: ShellUser; onNavigate?: () => void }) {
   const pathname = usePathname();
+  const { unread } = useStream();
   // The deepest matching section wins; anything else under the role root highlights the root item.
   const base = (href: string) => href.split("/").slice(0, 3).join("/");
   const activeHref = NAV[role].find((i) => i.href !== ROOT[role] && pathname.startsWith(base(i.href)))?.href ?? ROOT[role];
@@ -133,9 +136,9 @@ function SidebarContents({ role, user, onNavigate }: { role: Role; user: ShellUs
               {active && <span className="absolute inset-y-2 left-0 w-0.5 rounded-full bg-gold-gradient" />}
               <item.icon className={cn("size-4.5", active ? "text-gold" : "text-sidebar-foreground/50 group-hover:text-sidebar-foreground")} />
               <span className="flex-1">{item.label}</span>
-              {item.badge ? (
-                <span className="grid h-5 min-w-5 place-items-center rounded-full bg-gold-gradient px-1.5 text-[0.65rem] font-bold text-black">
-                  {item.badge}
+              {item.chat && unread > 0 ? (
+                <span className="grid h-5 min-w-5 place-items-center rounded-full bg-gold-gradient px-1.5 text-[0.65rem] font-bold text-black" aria-label={`${unread} unread`}>
+                  {unread > 99 ? "99+" : unread}
                 </span>
               ) : null}
             </Link>
@@ -155,10 +158,8 @@ function SidebarContents({ role, user, onNavigate }: { role: Role; user: ShellUs
   );
 }
 
-function TopBar({ role, user, notifications, callPeer }: { role: Role; user: ShellUser; notifications: Notification[]; callPeer: string }) {
+function TopBar({ role, user, bell }: { role: Role; user: ShellUser; bell?: BellData }) {
   const router = useRouter();
-  const { simulateIncoming } = useCall();
-  const unread = notifications.filter((n) => n.unread).length;
 
   return (
     <header className="sticky top-0 z-40 flex h-16 items-center gap-2 border-b bg-background/85 px-4 backdrop-blur-xl sm:px-6 lg:px-8">
@@ -178,31 +179,7 @@ function TopBar({ role, user, notifications, callPeer }: { role: Role; user: She
       </div>
 
       <div className="ml-auto flex items-center gap-1">
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <Button variant="ghost" size="icon" className="relative" aria-label={`Notifications, ${unread} unread`}>
-              <BellIcon />
-              {unread > 0 && <span className="absolute top-1.5 right-1.5 size-2 rounded-full bg-gold ring-2 ring-background" />}
-            </Button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end" className="w-80">
-            <DropdownMenuLabel className="flex items-center justify-between">
-              Notifications {unread > 0 && <Badge className="bg-gold-soft text-gold-text">{unread} new</Badge>}
-            </DropdownMenuLabel>
-            <DropdownMenuSeparator />
-            {notifications.length === 0 && <p className="px-2 py-6 text-center text-sm text-muted-foreground">You&apos;re all caught up.</p>}
-            {notifications.map((n) => (
-              <DropdownMenuItem key={n.id} onSelect={() => router.push(n.href)} className="items-start gap-3 py-2.5">
-                <span className={cn("mt-1.5 size-2 shrink-0 rounded-full", n.unread ? "bg-gold" : "bg-transparent")} />
-                <span className="min-w-0">
-                  <span className="block text-sm font-medium">{n.title}</span>
-                  <span className="block text-xs text-muted-foreground">{n.body}</span>
-                  <span className="mt-1 block text-[0.7rem] text-muted-foreground">{timeAgo(n.at)}</span>
-                </span>
-              </DropdownMenuItem>
-            ))}
-          </DropdownMenuContent>
-        </DropdownMenu>
+        {bell && <NotificationBell {...bell} />}
         <ThemeToggle />
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
@@ -217,8 +194,8 @@ function TopBar({ role, user, notifications, callPeer }: { role: Role; user: She
             </DropdownMenuLabel>
             <DropdownMenuSeparator />
             <DropdownMenuGroup>
-              <DropdownMenuItem onSelect={() => simulateIncoming(callPeer)}>
-                <PhoneIncomingIcon /> Simulate incoming call (demo)
+              <DropdownMenuItem onSelect={() => router.push("/settings")}>
+                <SettingsIcon /> Account settings
               </DropdownMenuItem>
             </DropdownMenuGroup>
             <DropdownMenuSeparator />

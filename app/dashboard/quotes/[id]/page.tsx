@@ -6,32 +6,53 @@ import { Button } from "@/components/ui/button";
 import { PageHeader } from "@/components/shared/ui-bits";
 import { QuoteDocument } from "@/components/quotes/quote-document";
 import { QuoteActions } from "@/components/quotes/quote-actions";
-import { getCustomer, getRep, quotes, quoteTotals } from "@/lib/mock-data";
-import { PreviewNotice } from "@/components/shared/preview-notice";
+import { requireViewer } from "@/lib/auth/viewer";
+import { getProfile, getQuoteWithItems, toCustomer } from "@/lib/data";
+import { toUiQuote } from "@/lib/quotes";
+import type { Rep } from "@/lib/mock-data";
 
 export const metadata: Metadata = { title: "Your quote" };
 
 export default async function QuotePage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
-  const quote = quotes.find((q) => q.id === id);
-  if (!quote) notFound();
-  const customer = getCustomer(quote.customerId)!;
-  const rep = getRep(quote.repId)!;
-  const t = quoteTotals(quote);
+  const viewer = await requireViewer(["customer"], `/dashboard/quotes/${id}`);
+  const q = /^[0-9a-f-]{36}$/i.test(id) ? await getQuoteWithItems(id) : null;
+  // Someone else's quote looks exactly like a missing one.
+  if (!q || q.customer_id !== viewer.userId || q.status === "draft") notFound();
+  const repProfile = q.rep_id ? await getProfile(q.rep_id) : undefined;
+  const rep: Rep = {
+    id: repProfile?.user_id ?? "",
+    name: repProfile?.name ?? "Your advisor",
+    email: repProfile?.email ?? "",
+    phone: repProfile?.phone ?? "",
+    title: repProfile?.title ?? "Solar Advisor",
+    status: "active",
+    online: false,
+    joined: repProfile?.created_at ?? new Date(),
+  };
 
   return (
     <div className="mx-auto max-w-6xl space-y-6">
-      <Button asChild variant="ghost" size="sm" className="-ml-2">
+      <Button asChild variant="ghost" size="sm" className="-ml-2 print:hidden">
         <Link href="/dashboard">
           <ArrowLeftIcon /> My project
         </Link>
       </Button>
-      <PageHeader eyebrow="Quote" title={`Your solar system quote`} description={`Prepared by ${rep.name}. Review it, ask questions, then accept to book your installation.`} />
-      <PreviewNotice>Demo quote. Real quotes and Paystack deposits connect in Phase 3. No payment is taken here.</PreviewNotice>
+      <PageHeader eyebrow="Quote" title="Your solar system quote" description={`Prepared by ${rep.name}. Review it, ask questions, then accept to book your installation.`} />
       <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_340px]">
-        <QuoteDocument quote={quote} customer={customer} rep={rep} />
-        <div className="space-y-4 lg:sticky lg:top-24">
-          <QuoteActions quoteNumber={quote.number} depositKobo={t.deposit} email={customer.email} />
+        <QuoteDocument quote={toUiQuote(q, q.items)} customer={toCustomer(viewer.profile)} rep={rep} />
+        <div className="space-y-4 lg:sticky lg:top-24 print:hidden">
+          <QuoteActions
+            quoteId={q.id}
+            number={q.number}
+            status={q.status}
+            depositKobo={q.deposit_kobo}
+            balanceKobo={q.total_kobo - q.deposit_kobo}
+            validUntil={q.valid_until}
+            depositPaidAt={q.deposit_paid_at}
+            balancePaidAt={q.balance_paid_at}
+            repName={rep.name}
+          />
           <ul className="space-y-3 rounded-2xl border bg-card p-5 text-sm">
             {[
               { icon: CalendarCheckIcon, t: "Site survey within 5 working days of your deposit" },

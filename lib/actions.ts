@@ -1,30 +1,20 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import { after } from "next/server";
 import { and, eq, ne } from "drizzle-orm";
 import { z } from "zod";
 import { db, schema } from "@/lib/db";
 import { assertViewer, AuthError, canAccessCustomer } from "@/lib/auth/viewer";
+import { run, UserError, type ActionResult } from "@/lib/action-utils";
+import { notify, notifyAdmins } from "@/lib/notify";
+import { logBusinessEvent } from "@/lib/business-events";
 import { getCatalog } from "@/lib/data";
 import { fromSizingSettings, summarizeCalculation } from "@/lib/catalog";
 import { REP_NEXT_STAGE, stageLabel, type Stage } from "@/lib/stages";
+import { streamConfigured, syncCustomerChannel } from "@/lib/stream";
 
-export type ActionResult = { ok: true } | { ok: false; error: string };
-
-async function run(fn: () => Promise<void>): Promise<ActionResult> {
-  try {
-    await fn();
-    return { ok: true };
-  } catch (e) {
-    if (e instanceof AuthError) return { ok: false, error: e.message };
-    if (e instanceof z.ZodError) return { ok: false, error: e.issues[0]?.message ?? "Invalid input." };
-    if (e instanceof UserError) return { ok: false, error: e.message };
-    console.error("[action]", e);
-    return { ok: false, error: "Something went wrong. Please try again." };
-  }
-}
-
-class UserError extends Error {}
+export type { ActionResult } from "@/lib/action-utils";
 
 const { profiles, stageEvents } = schema;
 
@@ -91,7 +81,27 @@ export async function assignAdvisor(input: unknown): Promise<ActionResult> {
         changed_by: viewer.profile.name,
         note: customer.assigned_rep_id ? `Reassigned to ${rep.name}` : `Assigned to ${rep.name}`,
       });
+      await notify(tx, [customerId], {
+        title: "Your solar advisor is here",
+        body: `${rep.name} will guide you from here. Say hello or book a call.`,
+        href: "/dashboard",
+      });
+      await notify(tx, [repId], {
+        title: "New customer assigned",
+        body: `${customer.name}${customer.city ? ` (${customer.city})` : ""} is now yours.`,
+        href: `/rep/customers/${customerId}`,
+      });
     });
+    logBusinessEvent("assigned", customer.assigned_rep_id ? "Advisor reassigned" : "Advisor assigned", {
+      "solar.customer.id": customerId,
+      "solar.rep.id": repId,
+      "solar.assignment.reassigned": Boolean(customer.assigned_rep_id),
+    });
+    // Open the customer-advisor chat (a reassignment swaps the advisor in it). Runs after the response;
+    // a Stream outage never blocks the assignment, and the chat page repairs the channel on first open.
+    if (streamConfigured()) {
+      after(() => syncCustomerChannel(customer, rep).catch((e) => console.error("[stream] channel sync after assignment", e)));
+    }
     revalidatePath("/admin", "layout");
     revalidatePath("/rep", "layout");
   });
@@ -130,6 +140,11 @@ export async function advanceStage(input: unknown): Promise<ActionResult> {
         .returning({ id: profiles.user_id });
       if (updated.length === 0) throw new UserError("This customer's stage just changed. Refresh and try again.");
       await tx.insert(stageEvents).values({ customer_id: customerId, from_stage: customer.stage, to_stage: next, changed_by: viewer.profile.name, note: note || null });
+      await notify(tx, [customerId], {
+        title: `Project update: ${stageLabel(next)}`,
+        body: note || (next === "completed" ? "Your system is live. Welcome to uninterrupted power!" : `Your project moved to ${stageLabel(next)}.`),
+        href: "/dashboard",
+      });
     });
     revalidatePath(`/rep/customers/${customerId}`);
   });

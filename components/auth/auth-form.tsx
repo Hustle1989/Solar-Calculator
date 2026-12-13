@@ -61,12 +61,14 @@ export function AuthForm({
   redirectTo,
   deactivated,
   showDemo,
+  defaultEmail,
 }: {
   view: AuthView;
   fromCalculator?: boolean;
   redirectTo?: string;
   deactivated?: boolean;
   showDemo?: boolean;
+  defaultEmail?: string;
 }) {
   const [loading, setLoading] = useState<"form" | "google" | null>(null);
   const [showPw, setShowPw] = useState(false);
@@ -74,7 +76,7 @@ export function AuthForm({
   const [resetDone, setResetDone] = useState(false);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [consent, setConsent] = useState(false);
-  const [email, setEmail] = useState("");
+  const [email, setEmail] = useState(defaultEmail ?? "");
   const [pw, setPw] = useState("");
   // Until React has hydrated, submitting would fall back to a native form submit. Keep buttons disabled.
   const [ready, setReady] = useState(false);
@@ -111,7 +113,7 @@ export function AuthForm({
         const { error } = await authClient.signUp.email({ email, password: pw, name });
         if (error) throw error;
         if (phone) await updateMyContact({ phone: `+234 ${phone}` });
-        window.location.assign("/dashboard");
+        window.location.assign(safePath(redirectTo) ?? "/dashboard");
         return;
       }
       // forgot password: send a code, then reset with it

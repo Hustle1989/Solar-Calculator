@@ -50,6 +50,17 @@ export const toEquipment = (r: EquipmentRow): Equipment => ({
   active: r.active,
 });
 
+/** Default quote lines for a calculation, priced from the given catalog. */
+export function defaultQuoteItems(lines: ApplianceLine[], backupHours: number, settings: SizingSettings, catalog: Equipment[]) {
+  const r = sizeSystem(lines, backupHours, settings, catalog);
+  return [
+    r.panel && r.panels > 0 && { description: `${r.panel.name} solar panel`, qty: r.panels, unitKobo: r.panel.priceKobo },
+    r.battery && r.batteryUnits > 0 && { description: `${r.battery.name} battery`, qty: r.batteryUnits, unitKobo: r.battery.priceKobo },
+    r.inverter && { description: r.inverter.name, qty: 1, unitKobo: r.inverter.priceKobo },
+    r.cost.accessories > 0 && { description: "Mounting, cabling, breakers & surge protection", qty: 1, unitKobo: r.cost.accessories },
+  ].filter((x): x is { description: string; qty: number; unitKobo: number } => !!x);
+}
+
 /** Server-side recomputation of a calculation, plus the price snapshot to store with it. */
 export function summarizeCalculation(lines: ApplianceLine[], backupHours: number, settings: SizingSettings, catalog: Equipment[]) {
   const r = sizeSystem(lines, backupHours, settings, catalog);

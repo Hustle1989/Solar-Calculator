@@ -20,6 +20,14 @@ export async function POST(request: Request, { params }: { params: Promise<{ nam
     case "admin-queue":
       if (viewer.profile.role !== "admin") return Response.json({ error: "Forbidden" }, { status: 403 });
       return Response.json(await sealLive(live.adminQueue()), noStore);
+    case "notifications":
+      return Response.json(await sealLive(live.notifications(viewer.userId)), noStore);
+    case "rep-slots": {
+      // Customers see their own advisor's booked times; advisors see their own.
+      const repId = viewer.profile.role === "customer" ? viewer.profile.assigned_rep_id : viewer.userId;
+      if (!repId) return Response.json({ error: "No advisor assigned" }, { status: 403 });
+      return Response.json(await sealLive(live.repSlots(repId)), noStore);
+    }
     default:
       return Response.json({ error: "Unknown live query" }, { status: 404 });
   }

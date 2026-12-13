@@ -9,6 +9,8 @@ import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { goldButton } from "@/components/shared/styles";
+import { saveAvailability } from "@/lib/server-actions/booking";
+import { useRouter } from "next/navigation";
 
 const DAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
 const WEEKDAY = [1, 2, 3, 4, 5, 6, 0];
@@ -31,6 +33,8 @@ export function AvailabilityEditor({ initial }: { initial: AvailabilityRule[] })
     }),
   );
   const rules: AvailabilityRule[] = days.flatMap((d, i) => (d.on && d.start < d.end ? [{ weekday: WEEKDAY[i], start: d.start, end: d.end }] : []));
+  const router = useRouter();
+  const [busy, setBusy] = useState(false);
   const set = (i: number, patch: Partial<Day>) => setDays((ds) => ds.map((d, j) => (j === i ? { ...d, ...patch } : d)));
 
   return (
@@ -74,7 +78,19 @@ export function AvailabilityEditor({ initial }: { initial: AvailabilityRule[] })
         ))}
       </ul>
       <div className="flex justify-end border-t p-4 sm:px-5">
-        <Button className={goldButton} onClick={() => toast.success("Availability saved", { description: "Customers can now book these times." })}>
+        <Button
+          className={goldButton}
+          disabled={busy || days.some((d) => d.on && d.start >= d.end)}
+          onClick={async () => {
+            setBusy(true);
+            const res = await saveAvailability(rules);
+            setBusy(false);
+            if (res.ok) {
+              toast.success("Availability saved", { description: "Customers can book these times now." });
+              router.refresh();
+            } else toast.error(res.error);
+          }}
+        >
           Save availability
         </Button>
       </div>

@@ -8,16 +8,23 @@ import { StartCallButton } from "@/components/call/start-call-button";
 import { goldButton } from "@/components/shared/styles";
 import { LiveProjectStatus, type CustomerStatusRow } from "@/components/customer/live-status";
 import { PendingCalcSaver } from "@/components/customer/pending-calc-saver";
-import { formatDate, naira } from "@/lib/format";
+import { formatDate, formatDateTime, naira } from "@/lib/format";
 import { STAGES, stageIndex, type Stage } from "@/lib/stages";
 import { requireViewer } from "@/lib/auth/viewer";
-import { getCustomerRecord } from "@/lib/data";
+import { currentQuote, getBookings, getCustomerRecord, getQuotesForCustomer } from "@/lib/data";
 import { live, loadLive } from "@/lib/realtime";
 
 export default async function CustomerDashboard() {
   const viewer = await requireViewer(["customer"], "/dashboard");
-  const [record, status] = await Promise.all([getCustomerRecord(viewer.userId), loadLive<CustomerStatusRow>(live.customerStatus(viewer.userId))]);
+  const [record, status, quotes, calls] = await Promise.all([
+    getCustomerRecord(viewer.userId),
+    loadLive<CustomerStatusRow>(live.customerStatus(viewer.userId)),
+    getQuotesForCustomer(viewer.userId),
+    getBookings({ customerId: viewer.userId, upcoming: true, status: "booked" }),
+  ]);
   if (!record) return null;
+  const quote = currentQuote(quotes.filter((q) => q.status !== "draft"));
+  const nextCall = calls[0];
   const { profile, rep, calc, events } = record;
   const first = profile.name.split(" ")[0];
   const stage = profile.stage as Stage;
@@ -104,7 +111,15 @@ export default async function CustomerDashboard() {
   }
 
   // ---------- assigned and beyond ----------
-  const hasQuote = stageIndex(stage) >= stageIndex("quote_sent");
+  const quoteLine = !quote
+    ? `${rep?.name ?? "Your advisor"} is reviewing your calculation and preparing your quote.`
+    : quote.status === "sent"
+      ? `Quote ${quote.number} is ready for you to review.`
+      : quote.status === "accepted"
+        ? `You accepted ${quote.number}. The deposit is due.`
+        : quote.balance_paid_at
+          ? `${quote.number} is fully paid. Thank you!`
+          : `Deposit paid on ${quote.number}. The balance is due after installation.`;
   return (
     <div className="mx-auto max-w-6xl space-y-6">
       <PendingCalcSaver />
@@ -133,27 +148,44 @@ export default async function CustomerDashboard() {
                 <ReceiptIcon className="size-4 text-gold-text" />
                 <CardTitle>Your quote</CardTitle>
               </div>
-              <CardDescription>
-                {hasQuote ? "Your advisor has sent your quote." : `${rep?.name ?? "Your advisor"} is reviewing your calculation and preparing your quote.`}
-              </CardDescription>
+              <CardDescription>{quoteLine}</CardDescription>
             </CardHeader>
             <CardContent>
-              {calc && (
-                <div className="grid gap-3 sm:grid-cols-2">
+              {quote ? (
+                <div className="grid gap-3 sm:grid-cols-3">
                   <div className="rounded-xl bg-muted/50 p-4">
-                    <p className="text-xs text-muted-foreground uppercase">Estimated system cost</p>
-                    <p className="mt-1 font-display text-xl font-bold">{naira(calc.result.totalKobo)}</p>
+                    <p className="text-xs text-muted-foreground uppercase">System total</p>
+                    <p className="mt-1 font-display text-xl font-bold">{naira(quote.total_kobo)}</p>
                   </div>
                   <div className="rounded-xl bg-gold-soft p-4 ring-1 ring-gold/30">
-                    <p className="text-xs text-gold-text uppercase">Estimated deposit</p>
-                    <p className="mt-1 font-display text-xl font-bold text-gold-text">{naira(calc.result.depositKobo)}</p>
+                    <p className="text-xs text-gold-text uppercase">Deposit ({quote.deposit_percent}%)</p>
+                    <p className="mt-1 font-display text-xl font-bold text-gold-text">{naira(quote.deposit_kobo)}</p>
+                    <p className="text-xs text-muted-foreground">{quote.deposit_paid_at ? "Paid" : "Due on acceptance"}</p>
+                  </div>
+                  <div className="rounded-xl bg-muted/50 p-4">
+                    <p className="text-xs text-muted-foreground uppercase">Balance</p>
+                    <p className="mt-1 font-display text-xl font-bold">{naira(quote.total_kobo - quote.deposit_kobo)}</p>
+                    <p className="text-xs text-muted-foreground">{quote.balance_paid_at ? "Paid" : "After installation"}</p>
                   </div>
                 </div>
+              ) : (
+                calc && (
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <div className="rounded-xl bg-muted/50 p-4">
+                      <p className="text-xs text-muted-foreground uppercase">Estimated system cost</p>
+                      <p className="mt-1 font-display text-xl font-bold">{naira(calc.result.totalKobo)}</p>
+                    </div>
+                    <div className="rounded-xl bg-gold-soft p-4 ring-1 ring-gold/30">
+                      <p className="text-xs text-gold-text uppercase">Estimated deposit</p>
+                      <p className="mt-1 font-display text-xl font-bold text-gold-text">{naira(calc.result.depositKobo)}</p>
+                    </div>
+                  </div>
+                )
               )}
               <div className="mt-4 flex flex-col gap-2 sm:flex-row">
-                {hasQuote && (
+                {quote && (
                   <Button asChild className={goldButton}>
-                    <Link href="/dashboard/quotes/q-1042">View quote (preview)</Link>
+                    <Link href={`/dashboard/quotes/${quote.id}`}>{quote.status === "sent" ? "Review & accept quote" : "View quote"}</Link>
                   </Button>
                 )}
                 <Button asChild variant="outline">
@@ -188,7 +220,7 @@ export default async function CustomerDashboard() {
                         <MessageSquareIcon /> Message
                       </Link>
                     </Button>
-                    <StartCallButton peer={rep.name} />
+                    <StartCallButton customerId={viewer.userId} peerName={rep.name} />
                   </div>
                 </>
               ) : (
@@ -204,10 +236,24 @@ export default async function CustomerDashboard() {
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-3">
-              <p className="text-sm text-muted-foreground">Book a 30-minute video call with your advisor.</p>
-              <Button asChild variant="outline" className="w-full">
-                <Link href="/dashboard/book">Book a call</Link>
-              </Button>
+              {nextCall ? (
+                <>
+                  <p className="font-display text-lg font-bold" suppressHydrationWarning>
+                    {formatDateTime(nextCall.startsAt)}
+                  </p>
+                  <p className="text-sm text-muted-foreground">30 min · {nextCall.topic}</p>
+                  <Button asChild variant="outline" className="w-full">
+                    <Link href="/dashboard/book">Manage calls</Link>
+                  </Button>
+                </>
+              ) : (
+                <>
+                  <p className="text-sm text-muted-foreground">Book a 30-minute video call with your advisor.</p>
+                  <Button asChild variant="outline" className="w-full">
+                    <Link href="/dashboard/book">Book a call</Link>
+                  </Button>
+                </>
+              )}
             </CardContent>
           </Card>
 

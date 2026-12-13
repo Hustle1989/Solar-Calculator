@@ -21,15 +21,16 @@ export default async function AuthPage({
   searchParams,
 }: {
   params: Promise<{ path: string }>;
-  searchParams: Promise<{ from?: string; redirectTo?: string; deactivated?: string }>;
+  searchParams: Promise<{ from?: string; redirectTo?: string; deactivated?: string; email?: string }>;
 }) {
   const { path } = await params;
-  const { from, redirectTo, deactivated } = await searchParams;
+  const { from, redirectTo, deactivated, email } = await searchParams;
+  const safeRedirect = redirectTo && redirectTo.startsWith("/") && !redirectTo.startsWith("//") ? redirectTo : undefined;
   if (!(path in VIEWS)) notFound();
 
   // Already signed in (and active)? Go straight to the right home.
   const viewer = await getViewer();
-  if (viewer?.profile.active && path !== "forgot-password") redirect(ROLE_HOME[viewer.profile.role]);
+  if (viewer?.profile.active && path !== "forgot-password") redirect(safeRedirect ?? ROLE_HOME[viewer.profile.role]);
 
   return (
     <AuthForm
@@ -38,6 +39,7 @@ export default async function AuthPage({
       redirectTo={redirectTo}
       deactivated={deactivated === "1"}
       showDemo={process.env.NEXT_PUBLIC_DEMO_ACCOUNTS === "1"}
+      defaultEmail={typeof email === "string" ? email.slice(0, 200) : undefined}
     />
   );
 }

@@ -1,20 +1,15 @@
 import type { Metadata } from "next";
-import { AppShell } from "@/components/app/app-shell";
+import { RoleShell } from "@/components/app/role-shell";
 import { requireViewer } from "@/lib/auth/viewer";
 
 export const metadata: Metadata = { title: "Admin", robots: { index: false } };
 export const dynamic = "force-dynamic";
 
-export default async function AdminLayout({ children }: { children: React.ReactNode }) {
-  const { profile } = await requireViewer(["admin"], "/admin");
+export default async function Layout({ children }: { children: React.ReactNode }) {
+  const viewer = await requireViewer(["admin"], "/admin");
   return (
-    <AppShell
-      role="admin"
-      user={{ name: profile.name, email: profile.email, subtitle: profile.title ?? "Administrator" }}
-      notifications={[]}
-      callPeer="An advisor"
-    >
+    <RoleShell viewer={viewer} role="admin">
       {children}
-    </AppShell>
+    </RoleShell>
   );
 }

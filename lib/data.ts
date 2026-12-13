@@ -1,4 +1,5 @@
 import "server-only";
+import { createHash } from "node:crypto";
 import { and, asc, count, desc, eq, gte, inArray, sql } from "drizzle-orm";
 import { db, schema } from "@/lib/db";
 import { toEquipment, toSizingSettings } from "@/lib/catalog";
@@ -106,7 +107,106 @@ export async function getCustomerRecord(userId: string) {
   return { profile, rep, calc, events };
 }
 
+// ---------- quotes ----------
+export async function getQuotesForCustomer(customerId: string) {
+  const qs = await db.select().from(schema.quotes).where(eq(schema.quotes.customer_id, customerId)).orderBy(desc(schema.quotes.created_at));
+  if (qs.length === 0) return [];
+  const items = await db
+    .select()
+    .from(schema.quoteItems)
+    .where(inArray(schema.quoteItems.quote_id, qs.map((q) => q.id)))
+    .orderBy(asc(schema.quoteItems.position));
+  return qs.map((q) => ({ ...q, items: items.filter((i) => i.quote_id === q.id) }));
+}
+
+export async function getQuoteWithItems(quoteId: string) {
+  const q = await db.query.quotes.findFirst({ where: eq(schema.quotes.id, quoteId) });
+  if (!q) return null;
+  const items = await db.select().from(schema.quoteItems).where(eq(schema.quoteItems.quote_id, quoteId)).orderBy(asc(schema.quoteItems.position));
+  const pays = await db.select().from(schema.payments).where(eq(schema.payments.quote_id, quoteId)).orderBy(asc(schema.payments.created_at));
+  return { ...q, items, payments: pays };
+}
+
+/** The quote that matters now: the newest that isn't replaced/declined. */
+export const currentQuote = <T extends { status: string }>(qs: T[]) => qs.find((q) => !["cancelled", "declined"].includes(q.status));
+
+// ---------- calls ----------
+export async function getAvailability(repId: string) {
+  const rows = await db.select().from(schema.availabilityRules).where(eq(schema.availabilityRules.rep_id, repId)).orderBy(asc(schema.availabilityRules.weekday));
+  return rows.map((r) => ({ weekday: r.weekday, start: r.start_time, end: r.end_time }));
+}
+
+export type BookingView = { id: string; startsAt: Date; status: "booked" | "cancelled" | "completed"; topic: string; notes: string | null; customerId: string; customerName: string; repId: string; repName: string };
+
+export async function getBookings(opts: { customerId?: string; repId?: string; upcoming?: boolean; status?: "booked" }): Promise<BookingView[]> {
+  const rep = sql`rep`;
+  const rows = await db.execute<{
+    id: string; starts_at: Date; status: BookingView["status"]; topic: string; notes: string | null; customer_id: string; customer_name: string; rep_id: string; rep_name: string;
+  }>(sql`
+    SELECT b.id, b.starts_at, b.status, b.topic, b.notes, b.customer_id, c.name AS customer_name, b.rep_id, ${rep}.name AS rep_name
+    FROM bookings b
+    JOIN profiles c ON c.user_id = b.customer_id
+    JOIN profiles ${rep} ON ${rep}.user_id = b.rep_id
+    WHERE true
+      ${opts.customerId ? sql`AND b.customer_id = ${opts.customerId}` : sql``}
+      ${opts.repId ? sql`AND b.rep_id = ${opts.repId}` : sql``}
+      ${opts.upcoming ? sql`AND b.starts_at > now() - interval '30 minutes'` : sql``}
+      ${opts.status ? sql`AND b.status = ${opts.status}` : sql``}
+    ORDER BY b.starts_at ${opts.upcoming ? sql`ASC` : sql`DESC`}
+    LIMIT 100`);
+  return rows.rows.map((r) => ({
+    id: r.id,
+    startsAt: new Date(r.starts_at),
+    status: r.status,
+    topic: r.topic,
+    notes: r.notes,
+    customerId: r.customer_id,
+    customerName: r.customer_name,
+    repId: r.rep_id,
+    repName: r.rep_name,
+  }));
+}
+
+// ---------- invites ----------
+export async function getInviteByToken(token: string) {
+  if (!/^[A-Za-z0-9_-]{20,200}$/.test(token)) return null;
+  const hash = createHash("sha256").update(token).digest("hex");
+  const invite = await db.query.invites.findFirst({ where: eq(schema.invites.token_hash, hash) });
+  if (!invite) return null;
+  const inviter = invite.invited_by ? await getProfile(invite.invited_by) : undefined;
+  return { ...invite, inviterName: inviter?.name ?? "The team" };
+}
+
+export async function hasPendingInvite(email: string) {
+  const row = await db.query.invites.findFirst({
+    where: and(sql`lower(${schema.invites.email}) = lower(${email})`, sql`${schema.invites.accepted_at} is null`, sql`${schema.invites.revoked_at} is null`, gte(schema.invites.expires_at, new Date())),
+  });
+  return !!row;
+}
+
+export async function listPendingInvites() {
+  return db
+    .select()
+    .from(schema.invites)
+    .where(and(sql`${schema.invites.accepted_at} is null`, sql`${schema.invites.revoked_at} is null`, gte(schema.invites.expires_at, new Date())))
+    .orderBy(desc(schema.invites.created_at));
+}
+
 // ---------- admin ----------
+export async function getPaymentTotals() {
+  const monthStart = new Date();
+  monthStart.setUTCDate(1);
+  monthStart.setUTCHours(0, 0, 0, 0);
+  const [row] = await db
+    .select({
+      depositsMonth: sql<string>`coalesce(sum(${schema.payments.amount_kobo}) filter (where ${schema.payments.kind} = 'deposit' and ${schema.payments.paid_at} >= ${monthStart}), 0)`,
+      allTime: sql<string>`coalesce(sum(${schema.payments.amount_kobo}), 0)`,
+    })
+    .from(schema.payments)
+    .where(eq(schema.payments.status, "success"));
+  return { depositsMonth: Number(row?.depositsMonth ?? 0), allTime: Number(row?.allTime ?? 0) };
+}
+
 export async function getAdminOverview() {
   const weekAgo = new Date(Date.now() - 7 * 86_400_000);
   const [byStage, signups, activity] = await Promise.all([

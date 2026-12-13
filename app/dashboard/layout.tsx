@@ -1,22 +1,15 @@
 import type { Metadata } from "next";
-import { AppShell } from "@/components/app/app-shell";
+import { RoleShell } from "@/components/app/role-shell";
 import { requireViewer } from "@/lib/auth/viewer";
-import { getProfile } from "@/lib/data";
 
 export const metadata: Metadata = { title: "My solar project", robots: { index: false } };
 export const dynamic = "force-dynamic";
 
-export default async function CustomerLayout({ children }: { children: React.ReactNode }) {
-  const { profile } = await requireViewer(["customer"], "/dashboard");
-  const rep = profile.assigned_rep_id ? await getProfile(profile.assigned_rep_id) : undefined;
+export default async function Layout({ children }: { children: React.ReactNode }) {
+  const viewer = await requireViewer(["customer"], "/dashboard");
   return (
-    <AppShell
-      role="customer"
-      user={{ name: profile.name, email: profile.email, subtitle: [profile.property_type, profile.city].filter(Boolean).join(" · ") || "Customer" }}
-      notifications={[]}
-      callPeer={rep?.name ?? "Your advisor"}
-    >
+    <RoleShell viewer={viewer} role="customer">
       {children}
-    </AppShell>
+    </RoleShell>
   );
 }

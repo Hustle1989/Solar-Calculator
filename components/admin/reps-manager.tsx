@@ -1,13 +1,14 @@
 "use client";
 
 import { useState } from "react";
-import { MailIcon, MoreHorizontalIcon, UserPlusIcon } from "lucide-react";
+import { useRouter } from "next/navigation";
+import { CheckIcon, CopyIcon, Loader2Icon, MoreHorizontalIcon, UserPlusIcon } from "lucide-react";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
 import { formatDate } from "@/lib/format";
 import type { Rep } from "@/lib/mock-data";
 import { setAccountActive } from "@/lib/actions";
-import { useRouter } from "next/navigation";
+import { createInvite, revokeInvite } from "@/lib/server-actions/account";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -15,8 +16,12 @@ import { Badge } from "@/components/ui/badge";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
-import { UserAvatar } from "@/components/shared/ui-bits";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { UserAvatar, SectionTitle } from "@/components/shared/ui-bits";
 import { goldButton } from "@/components/shared/styles";
+
+type RepRow = Rep & { open?: number };
+export type InviteRow = { id: string; email: string; name: string | null; role: "rep" | "admin"; expiresAt: Date; createdAt: Date };
 
 const STATUS: Record<Rep["status"], string> = {
   active: "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300",
@@ -24,34 +29,31 @@ const STATUS: Record<Rep["status"], string> = {
   deactivated: "text-muted-foreground",
 };
 
-type RepRow = Rep & { open?: number };
-
-export function RepsManager({ initial }: { initial: RepRow[] }) {
+export function RepsManager({ reps, invites }: { reps: RepRow[]; invites: InviteRow[] }) {
   const router = useRouter();
-  const [rows, setRows] = useState<RepRow[]>(initial);
-  const [prevInitial, setPrevInitial] = useState(initial);
-  if (initial !== prevInitial) {
-    setPrevInitial(initial);
-    setRows(initial);
-  }
-  const setActive = async (r: RepRow, active: boolean) => {
-    const res = await setAccountActive({ userId: r.id, active });
-    if (!res.ok) return toast.error(res.error);
-    setRows((rs) => rs.map((x) => (x.id === r.id ? { ...x, status: active ? "active" : "deactivated" } : x)));
-    toast(active ? `${r.name} reactivated` : `${r.name} deactivated`, active ? undefined : { description: "Reassign their open customers from the Customers page." });
-    router.refresh();
-  };
   const [open, setOpen] = useState(false);
   const [email, setEmail] = useState("");
   const [name, setName] = useState("");
-  const valid = /^\S+@\S+\.\S+$/.test(email) && name.trim().length > 1;
+  const [role, setRole] = useState<"rep" | "admin">("rep");
+  const [busy, setBusy] = useState(false);
+  const [link, setLink] = useState<string | null>(null);
+  const [copied, setCopied] = useState(false);
+  const valid = /^\S+@\S+\.\S+$/.test(email);
 
-  const invite = () => {
-    setRows((r) => [...r, { id: `r-${Date.now()}`, name: name.trim(), email: email.trim(), phone: "", title: "Solar Advisor", status: "invited", online: false, joined: new Date() }]);
-    toast.success("Invite added (preview)", { description: "Invite emails are sent once Resend is connected in Phase 2. For now, ask them to sign up and run `npm run db:set-role`." });
+  const setActive = async (r: RepRow, active: boolean) => {
+    const res = await setAccountActive({ userId: r.id, active });
+    if (!res.ok) return toast.error(res.error);
+    toast(active ? `${r.name} reactivated` : `${r.name} deactivated`, active ? undefined : { description: "Reassign their open customers from the Customers page." });
+    router.refresh();
+  };
+
+  const reset = () => {
     setOpen(false);
     setEmail("");
     setName("");
+    setRole("rep");
+    setLink(null);
+    setCopied(false);
   };
 
   return (
@@ -61,6 +63,7 @@ export function RepsManager({ initial }: { initial: RepRow[] }) {
           <UserPlusIcon /> Invite advisor
         </Button>
       </div>
+
       <div className="rounded-2xl border bg-card">
         <Table>
           <TableHeader>
@@ -73,11 +76,11 @@ export function RepsManager({ initial }: { initial: RepRow[] }) {
             </TableRow>
           </TableHeader>
           <TableBody>
-            {rows.map((r) => (
+            {reps.map((r) => (
               <TableRow key={r.id} className={cn(r.status === "deactivated" && "opacity-60")}>
                 <TableCell className="pl-4">
                   <div className="flex items-center gap-3">
-                    <UserAvatar name={r.name} online={r.status === "active" ? r.online : undefined} />
+                    <UserAvatar name={r.name} />
                     <div>
                       <p className="font-medium">{r.name}</p>
                       <p className="text-xs text-muted-foreground">{r.email}</p>
@@ -86,7 +89,7 @@ export function RepsManager({ initial }: { initial: RepRow[] }) {
                 </TableCell>
                 <TableCell>
                   <Badge variant="outline" className={cn("capitalize", STATUS[r.status])}>
-                    {r.status === "invited" ? "Invite pending" : r.status}
+                    {r.status}
                   </Badge>
                 </TableCell>
                 <TableCell className="hidden tabular-nums md:table-cell">{r.open ?? 0}</TableCell>
@@ -99,19 +102,9 @@ export function RepsManager({ initial }: { initial: RepRow[] }) {
                       </Button>
                     </DropdownMenuTrigger>
                     <DropdownMenuContent align="end">
-                      {r.status === "invited" && (
-                        <DropdownMenuItem onSelect={() => toast("Invite re-sent", { description: r.email })}>
-                          <MailIcon /> Resend invite
-                        </DropdownMenuItem>
-                      )}
                       {r.status !== "deactivated" ? (
-                        <DropdownMenuItem
-                          variant="destructive"
-                          onSelect={() =>
-                            r.status === "invited" ? setRows((rs) => rs.filter((x) => x.id !== r.id)) : setActive(r, false)
-                          }
-                        >
-                          {r.status === "invited" ? "Revoke invite" : "Deactivate"}
+                        <DropdownMenuItem variant="destructive" onSelect={() => setActive(r, false)}>
+                          Deactivate
                         </DropdownMenuItem>
                       ) : (
                         <DropdownMenuItem onSelect={() => setActive(r, true)}>Reactivate</DropdownMenuItem>
@@ -125,30 +118,115 @@ export function RepsManager({ initial }: { initial: RepRow[] }) {
         </Table>
       </div>
 
-      <Dialog open={open} onOpenChange={setOpen}>
+      {invites.length > 0 && (
+        <section>
+          <SectionTitle>Pending invites</SectionTitle>
+          <ul className="divide-y rounded-2xl border bg-card">
+            {invites.map((i) => (
+              <li key={i.id} className="flex flex-wrap items-center gap-3 px-4 py-3 text-sm">
+                <div className="min-w-0 flex-1">
+                  <p className="font-medium">{i.name || i.email}</p>
+                  <p className="text-xs text-muted-foreground">
+                    {i.email} · {i.role === "rep" ? "Solar advisor" : "Admin"} · expires {formatDate(i.expiresAt, { day: "numeric", month: "short" })}
+                  </p>
+                </div>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={async () => {
+                    const res = await revokeInvite({ inviteId: i.id });
+                    if (res.ok) {
+                      toast("Invite revoked");
+                      router.refresh();
+                    } else toast.error(res.error);
+                  }}
+                >
+                  Revoke
+                </Button>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+
+      <Dialog open={open} onOpenChange={(o) => (o ? setOpen(true) : reset())}>
         <DialogContent className="sm:max-w-md">
-          <DialogHeader>
-            <DialogTitle>Invite a solar advisor</DialogTitle>
-            <DialogDescription>They&apos;ll get an email with a link to create their account. The link expires in 7 days.</DialogDescription>
-          </DialogHeader>
-          <div className="space-y-4">
-            <div className="space-y-2">
-              <Label htmlFor="invite-name">Full name</Label>
-              <Input id="invite-name" value={name} onChange={(e) => setName(e.target.value)} placeholder="Amaka Obi" />
-            </div>
-            <div className="space-y-2">
-              <Label htmlFor="invite-email">Work email</Label>
-              <Input id="invite-email" type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="amaka@yourcompany.com" />
-            </div>
-          </div>
-          <DialogFooter>
-            <Button variant="outline" onClick={() => setOpen(false)}>
-              Cancel
-            </Button>
-            <Button className={goldButton} disabled={!valid} onClick={invite}>
-              Send invite
-            </Button>
-          </DialogFooter>
+          {link ? (
+            <>
+              <DialogHeader>
+                <DialogTitle>Invite link ready</DialogTitle>
+                <DialogDescription>
+                  Send this link to {email}. It works once, only for that email, and expires in 7 days. (Invite emails arrive with Resend in Phase 2.)
+                </DialogDescription>
+              </DialogHeader>
+              <div className="flex gap-2">
+                <Input readOnly value={link} className="font-mono text-xs" onFocus={(e) => e.currentTarget.select()} aria-label="Invite link" />
+                <Button
+                  variant="outline"
+                  onClick={async () => {
+                    await navigator.clipboard.writeText(link);
+                    setCopied(true);
+                  }}
+                >
+                  {copied ? <CheckIcon /> : <CopyIcon />} {copied ? "Copied" : "Copy"}
+                </Button>
+              </div>
+              <DialogFooter>
+                <Button className={goldButton} onClick={reset}>
+                  Done
+                </Button>
+              </DialogFooter>
+            </>
+          ) : (
+            <>
+              <DialogHeader>
+                <DialogTitle>Invite a team member</DialogTitle>
+                <DialogDescription>They&apos;ll create an account (or sign in) with this email, then join your team.</DialogDescription>
+              </DialogHeader>
+              <form
+                method="post"
+                className="space-y-4"
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  setBusy(true);
+                  const res = await createInvite({ email, name: name || undefined, role });
+                  setBusy(false);
+                  if (!res.ok) return toast.error(res.error);
+                  setLink(`${window.location.origin}${res.data!.path}`);
+                  router.refresh();
+                }}
+              >
+                <div className="space-y-2">
+                  <Label htmlFor="invite-name">Full name (optional)</Label>
+                  <Input id="invite-name" value={name} onChange={(e) => setName(e.target.value)} placeholder="Amaka Obi" />
+                </div>
+                <div className="space-y-2">
+                  <Label htmlFor="invite-email">Email</Label>
+                  <Input id="invite-email" type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="amaka@yourcompany.com" />
+                </div>
+                <div className="space-y-2">
+                  <Label htmlFor="invite-role">Role</Label>
+                  <Select value={role} onValueChange={(v) => setRole(v as "rep" | "admin")}>
+                    <SelectTrigger id="invite-role" className="w-full">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="rep">Solar advisor</SelectItem>
+                      <SelectItem value="admin">Admin</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+                <DialogFooter>
+                  <Button type="button" variant="outline" onClick={reset}>
+                    Cancel
+                  </Button>
+                  <Button type="submit" className={goldButton} disabled={!valid || busy}>
+                    {busy && <Loader2Icon className="animate-spin" />} Create invite link
+                  </Button>
+                </DialogFooter>
+              </form>
+            </>
+          )}
         </DialogContent>
       </Dialog>
     </>
