@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { ArrowRightIcon, BanknoteIcon, CheckCircle2Icon, InfoIcon } from "lucide-react";
+import { ArrowRightIcon, InfoIcon } from "lucide-react";
 import { toast } from "sonner";
 import { formatDate } from "@/lib/format";
 import { REP_NEXT_STAGE, STAGES, stageIndex, stageLabel, type Stage } from "@/lib/stages";
@@ -33,7 +33,6 @@ export function StageControl({
   const [open, setOpen] = useState(false);
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
-  const [balancePaid, setBalancePaid] = useState(false);
   const next = REP_NEXT_STAGE[stage];
 
   const advance = async () => {
@@ -63,7 +62,7 @@ export function StageControl({
           {!next && stage !== "completed" && (
             <p className="mt-1 flex items-center gap-1.5 text-xs text-muted-foreground">
               <InfoIcon className="size-3.5" />
-              {stage === "quote_sent" ? "Moves to Deposit paid automatically when the customer pays." : "Send a quote to move this customer forward."}
+              {stage === "quote_sent" ? "Moves to Deposit paid once the customer accepts and the deposit is recorded." : "Send a quote to move this customer forward."}
             </p>
           )}
         </div>
@@ -72,22 +71,6 @@ export function StageControl({
             Move to {stageLabel(next)} <ArrowRightIcon />
           </Button>
         )}
-        {stageIndex(stage) >= stageIndex("installation") &&
-          (balancePaid ? (
-            <span className="inline-flex items-center gap-1.5 text-sm font-medium text-emerald-600 dark:text-emerald-300">
-              <CheckCircle2Icon className="size-4" /> Balance paid
-            </span>
-          ) : (
-            <Button
-              variant="outline"
-              onClick={() => {
-                setBalancePaid(true);
-                toast.success("Balance marked as paid (preview)", { description: "Saved with payments in Phase 3." });
-              }}
-            >
-              <BanknoteIcon /> Mark balance paid
-            </Button>
-          ))}
       </div>
 
       <div>

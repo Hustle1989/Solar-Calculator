@@ -15,7 +15,10 @@ import { QuoteBuilder } from "@/components/quotes/quote-builder";
 import { MediaManager } from "@/components/media/media-manager";
 import { formatDate } from "@/lib/format";
 import { canAccessCustomer, requireViewer } from "@/lib/auth/viewer";
-import { getCustomerRecord, toCustomer } from "@/lib/data";
+import { currentQuote, getBookings, getCatalog, getCustomerRecord, getQuotesForCustomer, getQuoteWithItems, toCustomer } from "@/lib/data";
+import { defaultQuoteItems } from "@/lib/catalog";
+import { toUiQuote } from "@/lib/quotes";
+import { CallsList } from "@/components/rep/calls-list";
 import type { Rep } from "@/lib/mock-data";
 
 export const metadata: Metadata = { title: "Customer" };
@@ -27,6 +30,11 @@ export default async function RepCustomerPage({ params }: { params: Promise<{ id
   // Not found and not yours look the same, so record ids can't be probed.
   if (!record || !canAccessCustomer(viewer, record.profile)) notFound();
   const { profile: p, rep, calc, events } = record;
+  const [quotes, catalog, calls] = await Promise.all([getQuotesForCustomer(p.user_id), getCatalog(), getBookings({ customerId: p.user_id })]);
+  const current = currentQuote(quotes);
+  const currentFull = current ? await getQuoteWithItems(current.id) : null;
+  const depositPayment = currentFull?.payments.find((x) => x.kind === "deposit" && x.status === "success");
+  const defaultItems = calc ? defaultQuoteItems(calc.lines, calc.backup_hours, catalog.settings, catalog.equipment) : [];
   const customer = toCustomer(p, calc);
   const repForQuote: Rep | null = rep
     ? { id: rep.user_id, name: rep.name, email: rep.email, phone: rep.phone ?? "", title: rep.title ?? "Solar Advisor", status: "active", online: false, joined: rep.created_at }
@@ -55,11 +63,11 @@ export default async function RepCustomerPage({ params }: { params: Promise<{ id
         </div>
         <div className="flex flex-wrap gap-2 lg:ml-auto">
           <Button asChild variant="outline">
-            <Link href="/rep/chat">
+            <Link href={`/rep/chat?c=${encodeURIComponent(p.user_id)}`}>
               <MessageSquareIcon /> Message
             </Link>
           </Button>
-          <StartCallButton peer={p.name} />
+          <StartCallButton customerId={p.user_id} peerName={p.name} disabled={!rep} />
         </div>
       </div>
 
@@ -125,11 +133,21 @@ export default async function RepCustomerPage({ params }: { params: Promise<{ id
         </TabsContent>
 
         <TabsContent value="quote" className="space-y-4">
-          <PreviewNotice>Quotes are saved and sent to customers in Phase 3, together with Paystack deposits. This builder works but isn&apos;t saved yet.</PreviewNotice>
-          {repForQuote && calc ? (
-            <QuoteBuilder customer={customer} rep={repForQuote} calculation={{ lines: calc.lines, backupHours: calc.backup_hours }} />
+          {repForQuote ? (
+            <QuoteBuilder
+              key={current ? `${current.id}-${current.status}-${current.updated_at.getTime()}` : "new"}
+              customer={customer}
+              rep={repForQuote}
+              quote={current ? toUiQuote(current, current.items) : null}
+              defaultItems={defaultItems}
+              depositPercent={catalog.settings.depositPercent}
+              defaultInstallPercent={catalog.settings.installPercent}
+              payments={{ depositPaidAt: current?.deposit_paid_at ?? null, balancePaidAt: current?.balance_paid_at ?? null, depositRef: depositPayment?.reference.replace(/^manual:/, "") ?? null }}
+              isAdmin={viewer.profile.role === "admin"}
+              history={quotes.map((q) => ({ id: q.id, number: q.number, status: q.status, totalKobo: q.total_kobo, sentAt: q.sent_at }))}
+            />
           ) : (
-            <EmptyState icon={CalculatorIcon} title={rep ? "No calculation yet" : "Assign an advisor first"} description="A quote starts from the customer's saved calculation and their advisor." />
+            <EmptyState icon={CalculatorIcon} title="Assign an advisor first" description="A quote is prepared by the customer's advisor." />
           )}
         </TabsContent>
 
@@ -146,7 +164,11 @@ export default async function RepCustomerPage({ params }: { params: Promise<{ id
         </TabsContent>
 
         <TabsContent value="calls">
-          <EmptyState icon={VideoIcon} title="No calls yet" description="Calls this customer books will show here once booking is connected (Phase 4)." />
+          <CallsList
+            showCustomer={false}
+            calls={calls.map((b) => ({ id: b.id, startsAt: b.startsAt, status: b.status, topic: b.topic, notes: b.notes, customerId: b.customerId, customerName: b.customerName }))}
+            emptyText="Calls this customer books will show here."
+          />
         </TabsContent>
       </Tabs>
     </div>

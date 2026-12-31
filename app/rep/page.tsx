@@ -6,14 +6,19 @@ import { EmptyState, PageHeader, SectionTitle, StatCard } from "@/components/sha
 import { CustomersTable } from "@/components/shared/customers-table";
 import { nairaCompact } from "@/lib/format";
 import { requireViewer } from "@/lib/auth/viewer";
-import { listCustomers, listReps } from "@/lib/data";
+import { getBookings, listCustomers, listReps } from "@/lib/data";
+import { CallsList } from "@/components/rep/calls-list";
 
 export const metadata: Metadata = { title: "My customers" };
 
 export default async function RepHome() {
   const viewer = await requireViewer(["rep", "admin"], "/rep");
   const isAdmin = viewer.profile.role === "admin";
-  const [mine, reps] = await Promise.all([listCustomers(isAdmin ? {} : { repId: viewer.userId }), listReps()]);
+  const [mine, reps, calls] = await Promise.all([
+    listCustomers(isAdmin ? {} : { repId: viewer.userId }),
+    listReps(),
+    getBookings({ ...(isAdmin ? {} : { repId: viewer.userId }), upcoming: true, status: "booked" }),
+  ]);
   const open = mine.filter((c) => c.stage !== "completed");
   const pipeline = open.reduce((t, c) => t + c.estimateKobo, 0);
 
@@ -46,7 +51,7 @@ export default async function RepHome() {
         </section>
         <section>
           <SectionTitle>Upcoming calls</SectionTitle>
-          <EmptyState icon={VideoIcon} title="No calls yet" description="Calls your customers book will show here once booking is connected (Phase 4)." />
+          <CallsList calls={calls.slice(0, 6)} emptyText="Calls your customers book will show here." />
         </section>
       </div>
     </div>

@@ -5,10 +5,10 @@ import { Button } from "@/components/ui/button";
 import { Progress } from "@/components/ui/progress";
 import { PageHeader, SectionTitle, StatCard, UserAvatar } from "@/components/shared/ui-bits";
 import { UnassignedQueue, type QueueRow } from "@/components/admin/unassigned-queue";
-import { formatNumber, timeAgo } from "@/lib/format";
+import { formatNumber, nairaCompact, timeAgo } from "@/lib/format";
 import { STAGES, stageLabel, type Stage } from "@/lib/stages";
 import { requireViewer } from "@/lib/auth/viewer";
-import { getAdminOverview, listReps } from "@/lib/data";
+import { getAdminOverview, getPaymentTotals, listReps } from "@/lib/data";
 import { live, loadLive } from "@/lib/realtime";
 
 export const metadata: Metadata = { title: "Admin overview" };
@@ -17,7 +17,7 @@ const eventIcon: Partial<Record<Stage, typeof UserPlusIcon>> = { new: UserPlusIc
 
 export default async function AdminHome() {
   const viewer = await requireViewer(["admin"], "/admin");
-  const [overview, reps, queue] = await Promise.all([getAdminOverview(), listReps(), loadLive<QueueRow>(live.adminQueue())]);
+  const [overview, reps, queue, money] = await Promise.all([getAdminOverview(), listReps(), loadLive<QueueRow>(live.adminQueue()), getPaymentTotals()]);
   const n = (s: Stage) => overview.byStage.get(s) ?? 0;
   const byStage = STAGES.map((s) => ({ ...s, count: n(s.id) }));
   const max = Math.max(1, ...byStage.map((s) => s.count));
@@ -43,7 +43,7 @@ export default async function AdminHome() {
         <StatCard label="New sign-ups (7 days)" value={formatNumber(overview.signupsThisWeek)} icon={UserPlusIcon} />
         <StatCard label="Unassigned" value={n("new")} hint="Waiting for an advisor" icon={InboxIcon} />
         <StatCard label="Active projects" value={active} hint={`${n("completed")} completed`} icon={UsersIcon} />
-        <StatCard label="Awaiting deposit" value={n("quote_sent")} hint="Payments connect in Phase 3" icon={BanknoteIcon} highlight />
+        <StatCard label="Deposits this month" value={nairaCompact(money.depositsMonth)} hint={`${n("quote_sent")} quotes awaiting acceptance`} icon={BanknoteIcon} highlight />
       </div>
 
       <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_360px]">

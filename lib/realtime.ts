@@ -50,9 +50,26 @@ export const live = {
            LIMIT 50`,
     params: [],
   }),
+  /** The user's latest notifications (the bell). */
+  notifications: (userId: string): LiveDef => ({
+    text: `SELECT id, title, body, href, read_at, created_at FROM notifications WHERE user_id = $1 ORDER BY created_at DESC LIMIT 20`,
+    params: [userId],
+  }),
+  /**
+   * Booked slot times for one advisor, so the booking page drops taken slots live. Only ids and times:
+   * no other customer's details. Deterministic (no now()), so renewals seal the same query.
+   */
+  repSlots: (repId: string): LiveDef => ({
+    text: `SELECT id, starts_at FROM bookings WHERE rep_id = $1 AND status = 'booked' ORDER BY starts_at DESC LIMIT 200`,
+    params: [repId],
+  }),
 };
 
-export type LiveName = "customer-status" | "admin-queue";
+export type NotificationRow = { id: string; title: string; body: string; href: string; read_at: Date | string | null; created_at: Date | string };
+export type SlotRow = { id: string; starts_at: Date | string };
+
+
+export type LiveName = "customer-status" | "admin-queue" | "notifications" | "rep-slots";
 
 export const sealLive = <Row>(def: LiveDef): Promise<SealedLiveQuery<Row>> => realtime.seal({ query: rawSql<Row>(def.text, def.params) });
 

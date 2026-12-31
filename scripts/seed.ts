@@ -16,6 +16,9 @@ import { Pool } from "pg";
 import * as schema from "../lib/db/schema";
 import { appliances as catalogAppliances, customers as mockCustomers, demoCalculation, equipment as catalogEquipment, loadPresets, reps as mockReps, settings as defaultSettings, admin as mockAdmin, type LoadPreset } from "../lib/mock-data";
 import { fromSizingSettings, summarizeCalculation } from "../lib/catalog";
+import { sizeSystem } from "../lib/calc/size-system";
+import { computeQuoteTotals } from "../lib/quotes";
+import { availability as mockAvailability, bookings as mockBookings, quotes as mockQuotes } from "../lib/mock-data";
 import { STAGES, stageIndex, type Stage } from "../lib/stages";
 
 const DEMO_PASSWORD = process.env.SEED_DEMO_PASSWORD ?? "SolarDemo#2026";
@@ -112,10 +115,99 @@ async function main() {
     await db.insert(stageEvents).values(history);
   }
 
+  await seedWorkflow(idFor);
+
   const counts = await db.select({ role: profiles.role }).from(profiles).where(inArray(profiles.user_id, [...idFor.values()]));
   const by = counts.reduce<Record<string, number>>((t, r) => ({ ...t, [r.role]: (t[r.role] ?? 0) + 1 }), {});
   console.log(`  profiles: ${JSON.stringify(by)}`);
   console.log(`Done. Demo password for every seeded account: ${DEMO_PASSWORD}`);
+}
+
+/** Advisor hours, quotes/payments by stage, calls and starter notifications for the demo accounts. */
+async function seedWorkflow(idFor: Map<string, string>) {
+  const { quotes, quoteItems, payments, availabilityRules, bookings, notifications } = schema;
+  const ids = [...idFor.values()];
+  await db.delete(quotes).where(inArray(quotes.customer_id, ids));
+  await db.delete(bookings).where(inArray(bookings.customer_id, ids));
+  await db.delete(availabilityRules).where(inArray(availabilityRules.rep_id, ids));
+  await db.delete(notifications).where(inArray(notifications.user_id, ids));
+
+  // Advisor hours
+  for (const r of mockReps.filter((x) => x.status === "active")) {
+    await db.insert(availabilityRules).values(mockAvailability.map((a) => ({ rep_id: idFor.get(r.id)!, weekday: a.weekday, start_time: a.start, end_time: a.end })));
+  }
+
+  // Quotes for everyone at "Quote ready" or later
+  const order: Stage[] = ["quote_sent", "deposit_paid", "site_survey", "installation", "completed"];
+  let quoteCount = 0;
+  for (const c of mockCustomers.filter((x) => order.includes(x.stage) && x.repId)) {
+    const customerId = idFor.get(c.id)!;
+    const repId = idFor.get(c.repId!)!;
+    const calc = c.id === "c-1001" ? demoCalculation : { lines: loadPresets[presetFor[c.propertyType]].lines, backupHours: loadPresets[presetFor[c.propertyType]].backupHours };
+    const r = sizeSystem(calc.lines, calc.backupHours, defaultSettings, catalogEquipment);
+    const items = c.id === "c-1001"
+      ? mockQuotes[0].items.map((i) => ({ description: i.description, qty: i.qty, unitKobo: i.unitKobo }))
+      : [
+          r.panel && { description: `${r.panel.name} solar panel`, qty: r.panels, unitKobo: r.panel.priceKobo },
+          r.battery && { description: `${r.battery.name} battery`, qty: r.batteryUnits, unitKobo: r.battery.priceKobo },
+          r.inverter && { description: r.inverter.name, qty: 1, unitKobo: r.inverter.priceKobo },
+          { description: "Mounting, cabling, breakers & surge protection", qty: 1, unitKobo: r.cost.accessories },
+        ].filter((x): x is { description: string; qty: number; unitKobo: number } => !!x && x.qty > 0);
+    const t = computeQuoteTotals(items, defaultSettings.installPercent, defaultSettings.depositPercent);
+    const paid = c.stage !== "quote_sent";
+    const sentAt = new Date(c.signedUp.getTime() + 2 * 86_400_000);
+    const [q] = await db
+      .insert(quotes)
+      .values({
+        customer_id: customerId,
+        rep_id: repId,
+        status: paid ? "deposit_paid" : "sent",
+        install_percent: defaultSettings.installPercent,
+        deposit_percent: defaultSettings.depositPercent,
+        note: "Includes site survey, installation and commissioning. 25-year panel and 10-year battery warranties.",
+        subtotal_kobo: t.subtotal,
+        total_kobo: t.total,
+        deposit_kobo: t.deposit,
+        valid_until: new Date(Date.now() + 12 * 86_400_000),
+        sent_at: sentAt,
+        accepted_at: paid ? new Date(sentAt.getTime() + 86_400_000) : null,
+        deposit_paid_at: paid ? new Date(sentAt.getTime() + 2 * 86_400_000) : null,
+        balance_paid_at: c.stage === "completed" ? new Date(Date.now() - 2 * 86_400_000) : null,
+        created_at: sentAt,
+      })
+      .returning();
+    await db.insert(quoteItems).values(items.map((it, i) => ({ quote_id: q.id, position: i, description: it.description, qty: it.qty, unit_kobo: it.unitKobo })));
+    if (paid) {
+      await db.insert(payments).values({ quote_id: q.id, kind: "deposit", method: "manual", reference: `seed-deposit:${q.number}`, amount_kobo: t.deposit, status: "success", recorded_by: mockAdmin.name, paid_at: q.deposit_paid_at });
+    }
+    if (c.stage === "completed") {
+      await db.insert(payments).values({ quote_id: q.id, kind: "balance", method: "manual", reference: `seed-balance:${q.number}`, amount_kobo: t.balance, status: "success", recorded_by: mockAdmin.name, paid_at: q.balance_paid_at });
+    }
+    quoteCount++;
+  }
+
+  // Calls
+  for (const b of mockBookings) {
+    await db.insert(bookings).values({
+      customer_id: idFor.get(b.customerId)!,
+      rep_id: idFor.get(b.repId)!,
+      starts_at: b.startsAt,
+      ends_at: new Date(b.startsAt.getTime() + 30 * 60_000),
+      status: b.status,
+      topic: b.topic,
+    });
+  }
+
+  // Starter notifications
+  const kemi = idFor.get("c-1001")!;
+  const tunde = idFor.get("r-1")!;
+  await db.insert(notifications).values([
+    { user_id: kemi, title: "Your quote is ready", body: "Tunde Bakare sent your quote. Review it and accept to book installation.", href: "/dashboard" },
+    { user_id: kemi, title: "Your solar advisor is here", body: "Tunde Bakare will guide you from here.", href: "/dashboard", read_at: new Date() },
+    { user_id: tunde, title: "New call booked", body: "Kemi Adeyemi booked a call to walk through her quote.", href: `/rep/customers/${kemi}` },
+    ...[...idFor.entries()].filter(([k]) => k === mockAdmin.id).map(([, id]) => ({ user_id: id, title: "New sign-ups waiting", body: "3 customers are waiting for an advisor.", href: "/admin" })),
+  ]);
+  console.log(`  availability for ${mockReps.filter((x) => x.status === "active").length} advisors, ${quoteCount} quotes, ${mockBookings.length} calls, notifications`);
 }
 
 async function upsertProfile(row: typeof profiles.$inferInsert) {
