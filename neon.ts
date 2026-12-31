@@ -3,8 +3,10 @@ import { defineConfig } from "@neon/config/v1";
 export default defineConfig({
   // Declare your Neon services here
   preview: {
-    // Browser origins allowed to open Realtime connections. Add the production domain before launch.
-    realtime: { allowedOrigins: ["http://localhost:3000", "http://localhost:4317"] },
+    // Browser origins allowed to open Realtime connections. Keep in step with Neon Auth's trusted domains.
+    realtime: {
+      allowedOrigins: ["http://localhost:3000", "http://localhost:4317", "https://solar-calculator2-lake.vercel.app"],
+    },
   },
   auth: true,
   // Branch policy: per-branch tuning

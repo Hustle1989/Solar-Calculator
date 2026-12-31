@@ -41,6 +41,10 @@ function friendly(error: { code?: string; message?: string; status?: number } | 
       return "That code has expired. Send a new one.";
     case "TOO_MANY_ATTEMPTS":
       return "Too many attempts. Wait a minute and try again.";
+    // Neon Auth refuses sign-in from a web address that isn't on its trusted-domains list.
+    case "INVALID_ORIGIN":
+    case "INVALID_CALLBACKURL":
+      return "Sign-in isn't available on this web address yet. Please try again later or contact us.";
     default:
       return error?.message || "Something went wrong. Please try again.";
   }
@@ -81,6 +85,15 @@ export function AuthForm({
   // Until React has hydrated, submitting would fall back to a native form submit. Keep buttons disabled.
   const [ready, setReady] = useState(false);
   useEffect(() => setReady(true), []);
+  // Coming back from Google with the Back button restores this page from the browser's cache,
+  // spinner and all. Reset it so the buttons work again.
+  useEffect(() => {
+    const onShow = (e: PageTransitionEvent) => {
+      if (e.persisted) setLoading(null);
+    };
+    window.addEventListener("pageshow", onShow);
+    return () => window.removeEventListener("pageshow", onShow);
+  }, []);
   const after = safePath(redirectTo) ?? "/home";
 
   const strength = Math.min(4, [pw.length >= 8, /[A-Z]/.test(pw), /\d/.test(pw), /[^A-Za-z0-9]/.test(pw)].filter(Boolean).length);
@@ -135,9 +148,15 @@ export function AuthForm({
 
   const google = async () => {
     setLoading("google");
-    const { error } = await authClient.signIn.social({ provider: "google", callbackURL: `${window.location.origin}${after}` });
-    if (error) {
-      setErrors({ form: friendly(error) });
+    setErrors({});
+    try {
+      const { error } = await authClient.signIn.social({ provider: "google", callbackURL: `${window.location.origin}${after}` });
+      if (error) throw error;
+      // On success the browser is already on its way to Google, so the spinner stays.
+    } catch (err) {
+      // Network failures, a blocked or closed popup (when the app runs inside a frame) and server
+      // refusals all land here, so the button never spins forever.
+      setErrors({ form: friendly(err as { code?: string; message?: string }) });
       setLoading(null);
     }
   };
